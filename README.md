@@ -2,7 +2,7 @@
 
 Share costs with flatmates, on a trip, or after a dinner, and see who owes whom.
 
-**[Open the app](https://codemastervy.github.io/split/)**. It\'s the full app, not a demo: nothing to sign up for, and everything you enter is saved in your browser on your device.
+**[Open the app](https://codemastervy.github.io/split/)**. It's the full app, not a demo: nothing to sign up for, and everything you enter is saved in your browser on your device.
 
 <p>
   <img src="docs/screenshots/laptop.png" alt="split on a laptop" width="49%">

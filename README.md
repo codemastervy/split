@@ -10,12 +10,13 @@ Share costs with flatmates, on a trip, or after a dinner, and see who owes whom.
 </p>
 <p align="center"><img src="docs/screenshots/phone.png" alt="split on a phone" width="280"></p>
 
-- **Groups** with any number of people and their own currency.
-- **Split each expense** equally (between everyone or some), by shares (a couple counts as two), or by exact amounts, with a live preview and a check that the amounts add up. Rounding is done to the cent, so totals always match.
-- **Balances:** who gets money back and who owes, plus the few payments that settle everyone (the biggest debts go first). Mark them paid, or undo.
-- **Stats:** spending by category, and what each person paid against their share.
-- **Share:** send the group file to the others to load into their Split, or export a spreadsheet (CSV).
-- Works on phones and laptops, light and dark mode. Everything is stored in your browser; back up and restore as a file.
+- **Groups** with any number of people and their own currency (yen and others without cents split into whole units).
+- **Split each expense** equally (between everyone or some), by shares (a couple counts as two), or by exact amounts, with a live preview and a check that the amounts add up. Rounding is done to the cent, so totals always match. Type sums like `12.50 + 8` as the amount.
+- **Repeats:** rent, power or internet can add themselves every week, fortnight or month.
+- **Balances:** who gets money back and who owes, plus the few payments that settle everyone (the biggest debts go first). Mark them paid, record a part payment, or undo, and share who owes what in the group chat.
+- **Stats:** spending by category and month, and what each person paid against their share.
+- **Share:** send the group file to the others to load into their Split. Both copies are put together, so everyone can add expenses and swap files. Or export a spreadsheet (CSV).
+- Works on phones and laptops, light and dark mode, and without a connection. Everything is stored in your browser; back up and restore as a file.
 
 ## Sync across devices (optional, not switched on)
 

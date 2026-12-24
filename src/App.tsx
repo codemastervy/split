@@ -1,36 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { balances, exactGap, parseMoney, settle, shares, spentBy, toCsv, type Expense, type Group, type SplitMode } from './lib/split';
+import { balances, exactGap, mergeGroups, nextAfter, parseMoney, settle, shares, spentBy, summary, toCsv, unitOf, type Every, type Expense, type Group, type Repeat, type SplitMode } from './lib/split';
+import { isDay, todayKey, useGroups, validate } from './lib/store';
 
-const KEY = 'split.v1';
 const CATEGORIES = ['Food', 'Groceries', 'Rent', 'Power & internet', 'Transport', 'Fun', 'Accommodation', 'Other'];
 const btn = 'h-11 rounded-lg px-4 font-medium';
 const primary = `${btn} bg-accent text-paper font-semibold`;
 const ghost = `${btn} border border-line hover:border-accent`;
 const field = 'mt-1 h-11 w-full rounded-lg border border-line bg-paper px-3';
-const todayKey = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
 const uid = () => crypto.randomUUID();
 
-function validate(x: unknown): Group[] {
-  if (!Array.isArray(x)) throw new Error("That file isn't a Split backup.");
-  for (const g of x as Group[]) if (typeof g?.id !== 'string' || !Array.isArray(g.people) || !Array.isArray(g.expenses) || !Array.isArray(g.payments)) throw new Error('A group in that file is damaged.');
-  return x as Group[];
-}
-function useGroups() {
-  const [groups, setGroups] = useState<Group[]>(() => {
-    try {
-      return validate(JSON.parse(localStorage.getItem(KEY) ?? '[]'));
-    } catch {
-      return [];
-    }
-  });
-  useEffect(() => {
-    localStorage.setItem(KEY, JSON.stringify(groups));
-  }, [groups]);
-  return [groups, setGroups] as const;
-}
 function download(name: string, text: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   Object.assign(document.createElement('a'), { href: url, download: name }).click();
@@ -139,7 +117,11 @@ function Groups({ groups, setGroups, open }: { groups: Group[]; setGroups: Retur
               ))}
             </select>
           </label>
-          {msg && <p className="text-sm text-late">{msg}</p>}
+          {msg && (
+            <p role="alert" className="text-sm text-late">
+              {msg}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             <button className={primary}>Create group</button>
             <button type="button" onClick={() => create(example())} className={ghost}>
@@ -159,10 +141,10 @@ function Groups({ groups, setGroups, open }: { groups: Group[]; setGroups: Retur
       )}
       <section className="flex flex-wrap items-center gap-2 border-t border-line pt-4 text-sm">
         <span className="text-muted">Groups are saved in this browser.</span>
-        <button onClick={() => download(`split-backup-${todayKey()}.json`, JSON.stringify(groups), 'application/json')} className="h-9 rounded-lg border border-line px-3">
+        <button onClick={() => download(`split-backup-${todayKey()}.json`, JSON.stringify(groups), 'application/json')} className="h-11 rounded-lg border border-line px-3">
           Back up
         </button>
-        <label className="flex h-9 cursor-pointer items-center rounded-lg border border-line px-3">
+        <label className="flex h-11 cursor-pointer items-center rounded-lg border border-line px-3">
           Restore…
           <input
             type="file"
@@ -174,8 +156,8 @@ function Groups({ groups, setGroups, open }: { groups: Group[]; setGroups: Retur
               if (!f) return;
               try {
                 const gs = validate(JSON.parse(await f.text()));
-                // groups with the same id are replaced, others added: so a friend's backup merges in
-                if (confirm(`Load ${gs.length} groups from this file? Groups you already have with the same name and history are updated.`)) setGroups((cur) => [...gs, ...cur.filter((c) => !gs.some((x) => x.id === c.id))]);
+                // two copies of a group are put together, so a friend's file never loses what you've added
+                if (confirm(`Load ${gs.length} group${gs.length === 1 ? '' : 's'} from this file? Anything new is added to what you have. Nothing is lost.`)) setGroups((cur) => mergeGroups(cur, gs));
               } catch (err) {
                 alert(err instanceof SyntaxError ? "That file isn't a Split backup." : (err as Error).message);
               }
@@ -192,10 +174,25 @@ type Tab = 'expenses' | 'balances' | 'stats' | 'settings';
 function GroupPage({ g, update, onDelete }: { g: Group; update: (fn: (g: Group) => Group) => void; onDelete: () => void }) {
   const [tab, setTab] = useState<Tab>('expenses');
   const [editing, setEditing] = useState<Expense | 'new' | null>(null);
+  const [again, setAgain] = useState(false);
+  const [q, setQ] = useState('');
+  const [shared, setShared] = useState('');
   const m = money(g);
   const name = (id: string) => g.people.find((p) => p.id === id)?.name ?? 'Someone';
   const bal = balances(g);
   const plan = settle(bal);
+  const list = g.expenses.filter((e) => `${e.what} ${e.category} ${name(e.paidBy)} ${e.date}`.toLowerCase().includes(q.trim().toLowerCase())).sort((a, b) => b.date.localeCompare(a.date));
+  const share = async () => {
+    const text = summary(g, m);
+    if (navigator.share) return void navigator.share({ title: g.name, text }).catch(() => undefined);
+    setShared(
+      await navigator.clipboard.writeText(text).then(
+        () => 'Copied',
+        () => "Couldn't copy",
+      ),
+    );
+    setTimeout(() => setShared(''), 2000);
+  };
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -207,9 +204,9 @@ function GroupPage({ g, update, onDelete }: { g: Group; update: (fn: (g: Group) 
           + Add expense
         </button>
       </div>
-      <nav className="flex gap-1">
+      <nav className="flex flex-wrap gap-1">
         {(['expenses', 'balances', 'stats', 'settings'] as Tab[]).map((t) => (
-          <button key={t} onClick={() => setTab(t)} className={`h-10 rounded-lg px-3 text-sm font-medium capitalize ${tab === t ? 'bg-accent-soft text-accent' : 'text-muted hover:text-ink'}`}>
+          <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? 'page' : undefined} className={`h-11 rounded-lg px-3 text-sm font-medium capitalize ${tab === t ? 'bg-accent-soft text-accent' : 'text-muted hover:text-ink'}`}>
             {t === 'balances' && plan.length ? `Balances (${plan.length})` : t}
           </button>
         ))}
@@ -219,19 +216,25 @@ function GroupPage({ g, update, onDelete }: { g: Group; update: (fn: (g: Group) 
         (g.expenses.length === 0 ? (
           <p className="text-muted">No expenses yet. Add the first one: who paid, how much, and who it was for.</p>
         ) : (
+          <>
+          {g.expenses.length > 8 && <input type="search" aria-label="Search expenses" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by what, who, category or date" className="h-11 w-full max-w-md rounded-lg border border-line bg-card px-3" />}
+          {q && (
+            <p className="text-sm text-muted">
+              {list.length} found, {m(list.reduce((n, e) => n + e.amount, 0))}
+            </p>
+          )}
           <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-card">
-            {[...g.expenses]
-              .sort((a, b) => b.date.localeCompare(a.date))
-              .map((e) => {
+            {list.map((e) => {
                 const n = Object.keys(shares(e)).length;
                 return (
                   <li key={e.id}>
                     <button onClick={() => setEditing(e)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-paper">
-                      <span className="w-14 shrink-0 text-sm text-muted">{new Date(`${e.date}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span>
+                      <span className="w-14 shrink-0 text-sm text-muted">{new Date(`${e.date}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(e.date.slice(0, 4) === todayKey().slice(0, 4) ? {} : { year: '2-digit' }) })}</span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{e.what}</span>
                         <span className="text-sm text-muted">
                           {name(e.paidBy)} paid · {n === g.people.length && e.mode === 'equal' ? 'split with everyone' : `for ${n} ${n === 1 ? 'person' : 'people'}`}
+                          {e.id.includes('@') && ' · repeats'}
                         </span>
                       </span>
                       <span className="font-semibold">{m(e.amount)}</span>
@@ -240,6 +243,7 @@ function GroupPage({ g, update, onDelete }: { g: Group; update: (fn: (g: Group) 
                 );
               })}
           </ul>
+          </>
         ))}
 
       {tab === 'balances' && (
@@ -268,23 +272,29 @@ function GroupPage({ g, update, onDelete }: { g: Group; update: (fn: (g: Group) 
                     <span>
                       <b>{name(t.from)}</b> pays <b>{name(t.to)}</b> {m(t.amount)}
                     </span>
-                    <button onClick={() => update((x) => ({ ...x, payments: [...x.payments, { id: uid(), ...t, date: todayKey() }] }))} className="h-9 rounded-lg border border-line px-3 text-sm hover:border-accent">
+                    <button onClick={() => update((x) => ({ ...x, payments: [...x.payments, { id: uid(), ...t, date: todayKey(), edited: Date.now() }] }))} className="h-11 rounded-lg border border-line px-3 text-sm hover:border-accent">
                       Mark paid
                     </button>
                   </li>
                 ))}
               </ul>
             )}
+            {plan.length > 0 && (
+              <button onClick={share} className={`${ghost} mt-4`}>
+                {shared || "Share who owes what"}
+              </button>
+            )}
+            <PaymentForm g={g} onAdd={(p) => update((x) => ({ ...x, payments: [...x.payments, { ...p, id: uid(), edited: Date.now() }] }))} />
             {g.payments.length > 0 && (
               <details className="mt-4 text-sm">
-                <summary className="cursor-pointer text-muted">{g.payments.length} payments made</summary>
+                <summary className="flex min-h-11 cursor-pointer items-center text-muted underline">{g.payments.length} payment{g.payments.length === 1 ? '' : 's'} made</summary>
                 <ul className="mt-2 space-y-1">
                   {[...g.payments].reverse().map((p) => (
-                    <li key={p.id} className="flex justify-between gap-2">
+                    <li key={p.id} className="flex items-center justify-between gap-2">
                       <span>
                         {p.date}: {name(p.from)} → {name(p.to)} {m(p.amount)}
                       </span>
-                      <button onClick={() => update((x) => ({ ...x, payments: x.payments.filter((y) => y.id !== p.id) }))} className="text-muted hover:text-late">
+                      <button onClick={() => update((x) => ({ ...x, payments: x.payments.filter((y) => y.id !== p.id), gone: { ...x.gone, [p.id]: Date.now() } }))} className="h-11 px-2 text-muted hover:text-late">
                         Undo
                       </button>
                     </li>
@@ -303,17 +313,99 @@ function GroupPage({ g, update, onDelete }: { g: Group; update: (fn: (g: Group) 
       <ExpenseDialog
         g={g}
         e={editing}
-        onClose={() => setEditing(null)}
-        onSave={(e) => {
-          update((x) => ({ ...x, expenses: x.expenses.some((y) => y.id === e.id) ? x.expenses.map((y) => (y.id === e.id ? e : y)) : [...x.expenses, e] }));
+        again={again}
+        onClose={() => (setEditing(null), setAgain(false))}
+        onAgain={() => setAgain(true)}
+        onSave={(e, every) => {
+          setAgain(false);
+          update((x) => ({
+            ...x,
+            ...(every ? { repeats: [...(x.repeats ?? []), repeatOf(e, every)] } : {}),
+            expenses: x.expenses.some((y) => y.id === e.id) ? x.expenses.map((y) => (y.id === e.id ? e : y)) : [...x.expenses, every ? { ...e, id: `${e.id}@${e.date}` } : e],
+          }));
           setEditing(null);
         }}
         onDelete={(id) => {
-          update((x) => ({ ...x, expenses: x.expenses.filter((y) => y.id !== id) }));
+          update((x) => ({ ...x, expenses: x.expenses.filter((y) => y.id !== id), gone: { ...x.gone, [id]: Date.now() } }));
           setEditing(null);
         }}
       />
     </div>
+  );
+}
+
+const EVERY: Record<Every, string> = { week: 'every week', fortnight: 'every fortnight', month: 'every month' };
+/** The expense itself is the first one; this adds the rest. */
+function repeatOf(e: Expense, every: Every): Repeat {
+  const { date, ...rest } = e;
+  return { ...rest, every, start: date, next: nextAfter({ start: date, every }, date) };
+}
+
+/** For paying back part of what's owed, or any amount that isn't on the suggested list. */
+function PaymentForm({ g, onAdd }: { g: Group; onAdd: (p: { from: string; to: string; amount: number; date: string }) => void }) {
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState(g.people[0]?.id ?? '');
+  const [to, setTo] = useState(g.people[1]?.id ?? '');
+  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(todayKey);
+  const [err, setErr] = useState('');
+  if (!open)
+    return (
+      <button onClick={() => setOpen(true)} className="mt-3 block h-11 text-sm font-medium text-accent">
+        + Record another payment
+      </button>
+    );
+  const who = (label: string, value: string, set: (v: string) => void) => (
+    <label className="text-sm font-medium">
+      {label}
+      <select value={value} onChange={(e) => set(e.target.value)} className={field}>
+        {g.people.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        const cents = parseMoney(amount);
+        if (from === to) return setErr('Pick two different people.');
+        if (!cents) return setErr('Enter an amount, like 12.50.');
+        if (!isDay(date)) return setErr('Pick the date.');
+        onAdd({ from, to, amount: cents, date });
+        setAmount('');
+        setErr('');
+        setOpen(false);
+      }}
+      className="mt-4 space-y-3 border-t border-line pt-4"
+    >
+      <div className="grid grid-cols-2 gap-3">
+        {who('From', from, setFrom)}
+        {who('To', to, setTo)}
+        <label className="text-sm font-medium">
+          Amount
+          <input autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" className={field} />
+        </label>
+        <label className="text-sm font-medium">
+          Date
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={field} />
+        </label>
+      </div>
+      {err && (
+        <p role="alert" className="text-sm text-late">
+          {err}
+        </p>
+      )}
+      <div className="flex gap-2">
+        <button className={primary}>Record</button>
+        <button type="button" onClick={() => setOpen(false)} className={`${btn} text-muted`}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -324,6 +416,8 @@ function Stats({ g }: { g: Group }) {
   const spent = spentBy(g);
   const paid = g.expenses.reduce<Record<string, number>>((a, e) => ({ ...a, [e.paidBy]: (a[e.paidBy] ?? 0) + e.amount }), {});
   const max = Math.max(1, ...cats.map(([, v]) => v));
+  const months = Object.entries(g.expenses.reduce<Record<string, number>>((a, e) => ({ ...a, [e.date.slice(0, 7)]: (a[e.date.slice(0, 7)] ?? 0) + e.amount }), {})).sort((a, b) => b[0].localeCompare(a[0])).slice(0, 12);
+  const top = Math.max(1, ...months.map(([, v]) => v));
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <section className="rounded-xl border border-line bg-card p-5">
@@ -363,30 +457,49 @@ function Stats({ g }: { g: Group }) {
           </tbody>
         </table>
       </section>
+      {months.length > 1 && (
+        <section className="rounded-xl border border-line bg-card p-5">
+          <h3 className="font-semibold">By month</h3>
+          <ul className="mt-3 space-y-3">
+            {months.map(([k, v]) => (
+              <li key={k}>
+                <div className="flex justify-between text-sm">
+                  <span>{new Date(`${k}-01T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</span>
+                  <span>{m(v)}</span>
+                </div>
+                <div className="mt-1 h-2 rounded-full bg-accent-soft">
+                  <div className="h-2 rounded-full bg-accent" style={{ width: `${(v / top) * 100}%` }} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
 
 function Settings({ g, update, onDelete }: { g: Group; update: (fn: (g: Group) => Group) => void; onDelete: () => void }) {
   const [newPerson, setNewPerson] = useState('');
-  const used = (id: string) => g.expenses.some((e) => e.paidBy === id || id in e.split) || g.payments.some((p) => p.from === id || p.to === id);
+  const m = money(g);
+  const used = (id: string) => (g.repeats ?? []).some((e) => e.paidBy === id || id in e.split) || g.expenses.some((e) => e.paidBy === id || id in e.split) || g.payments.some((p) => p.from === id || p.to === id);
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <section className="space-y-3 rounded-xl border border-line bg-card p-5">
         <label className="block text-sm font-medium">
           Group name
-          <input value={g.name} onChange={(e) => update((x) => ({ ...x, name: e.target.value }))} className={field} />
+          <input value={g.name} onChange={(e) => update((x) => ({ ...x, name: e.target.value, edited: Date.now() }))} className={field} />
         </label>
         <h3 className="pt-2 font-semibold">People</h3>
         <ul className="space-y-2">
           {g.people.map((p) => (
             <li key={p.id} className="flex items-center gap-2">
-              <input value={p.name} onChange={(e) => update((x) => ({ ...x, people: x.people.map((y) => (y.id === p.id ? { ...y, name: e.target.value } : y)) }))} className="h-10 flex-1 rounded-lg border border-line bg-paper px-3" aria-label="Name" />
+              <input value={p.name} onChange={(e) => update((x) => ({ ...x, people: x.people.map((y) => (y.id === p.id ? { ...y, name: e.target.value, edited: Date.now() } : y)) }))} className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-paper px-3" aria-label="Name" />
               <button
-                disabled={used(p.id)}
+                disabled={used(p.id) || g.people.length <= 1}
                 title={used(p.id) ? 'They have expenses or payments in this group' : undefined}
-                onClick={() => update((x) => ({ ...x, people: x.people.filter((y) => y.id !== p.id) }))}
-                className="h-10 rounded-lg px-3 text-sm text-late disabled:text-muted disabled:opacity-50"
+                onClick={() => update((x) => ({ ...x, people: x.people.filter((y) => y.id !== p.id), gone: { ...x.gone, [p.id]: Date.now() } }))}
+                className="h-11 rounded-lg px-3 text-sm text-late disabled:text-muted disabled:opacity-50"
               >
                 Remove
               </button>
@@ -402,13 +515,31 @@ function Settings({ g, update, onDelete }: { g: Group; update: (fn: (g: Group) =
           }}
           className="flex gap-2"
         >
-          <input value={newPerson} onChange={(e) => setNewPerson(e.target.value)} placeholder="Add someone" className="h-10 flex-1 rounded-lg border border-line bg-paper px-3" />
-          <button className="h-10 rounded-lg border border-line px-3 text-sm">Add</button>
+          <input value={newPerson} onChange={(e) => setNewPerson(e.target.value)} aria-label="Add someone" placeholder="Add someone" className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-paper px-3" />
+          <button className="h-11 rounded-lg border border-line px-3 text-sm">Add</button>
         </form>
       </section>
+      {(g.repeats ?? []).length > 0 && (
+        <section className="space-y-2 rounded-xl border border-line bg-card p-5">
+          <h3 className="font-semibold">Repeating</h3>
+          <ul className="divide-y divide-line">
+            {g.repeats!.map((r) => (
+              <li key={r.id} className="flex items-center justify-between gap-3 py-1">
+                <span>
+                  {r.what}, {m(r.amount)} {EVERY[r.every]}
+                  <span className="block text-sm text-muted">Next on {new Date(`${r.next}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}</span>
+                </span>
+                <button onClick={() => confirm(`Stop adding ${r.what}? The ones already added stay.`) && update((x) => ({ ...x, repeats: x.repeats?.filter((y) => y.id !== r.id), gone: { ...x.gone, [r.id]: Date.now() } }))} className="h-11 rounded-lg px-3 text-sm text-late">
+                  Stop
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <section className="space-y-3 rounded-xl border border-line bg-card p-5">
         <h3 className="font-semibold">Share and export</h3>
-        <p className="text-sm text-muted">Send the group file to the others so they can load it in their Split (Restore on the home page), or open the spreadsheet in Excel or Google Sheets.</p>
+        <p className="text-sm text-muted">Send the group file to the others and they can load it in their Split (Restore on the home page). Files go both ways: what each of you has added is put together. Or open the spreadsheet in Excel or Google Sheets.</p>
         <div className="flex flex-wrap gap-2">
           <button onClick={() => download(`${g.name}.split.json`, JSON.stringify([g]), 'application/json')} className={ghost}>
             Group file
@@ -425,7 +556,7 @@ function Settings({ g, update, onDelete }: { g: Group; update: (fn: (g: Group) =
   );
 }
 
-function ExpenseDialog({ g, e, onClose, onSave, onDelete }: { g: Group; e: Expense | 'new' | null; onClose: () => void; onSave: (e: Expense) => void; onDelete: (id: string) => void }) {
+function ExpenseDialog({ g, e, again, onClose, onAgain, onSave, onDelete }: { g: Group; e: Expense | 'new' | null; again: boolean; onClose: () => void; onAgain: () => void; onSave: (e: Expense, every: Every | null) => void; onDelete: (id: string) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current;
@@ -434,17 +565,21 @@ function ExpenseDialog({ g, e, onClose, onSave, onDelete }: { g: Group; e: Expen
   }, [e]);
   return (
     <dialog ref={ref} onClose={onClose} className="m-auto max-h-[92dvh] w-[min(34rem,calc(100vw-2rem))] rounded-2xl border border-line bg-card p-0 text-ink">
-      {e && <ExpenseForm key={e === 'new' ? 'new' : e.id} g={g} e={e === 'new' ? null : e} onSave={onSave} onDelete={onDelete} onClose={onClose} />}
+      {e && <ExpenseForm key={`${e === 'new' ? 'new' : e.id}${again}`} g={g} e={e === 'new' ? null : e} again={again} onAgain={onAgain} onSave={onSave} onDelete={onDelete} onClose={onClose} />}
     </dialog>
   );
 }
 
-function ExpenseForm({ g, e, onSave, onDelete, onClose }: { g: Group; e: Expense | null; onSave: (e: Expense) => void; onDelete: (id: string) => void; onClose: () => void }) {
+function ExpenseForm({ g, e: from, again, onAgain, onSave, onDelete, onClose }: { g: Group; e: Expense | null; again: boolean; onAgain: () => void; onSave: (e: Expense, every: Every | null) => void; onDelete: (id: string) => void; onClose: () => void }) {
   const m = money(g);
+  // "Add again" starts a new expense from an old one
+  const e = from;
+  const editing = from && !again;
+  const [every, setEvery] = useState<Every | ''>('');
   const [what, setWhat] = useState(e?.what ?? '');
   const [amount, setAmount] = useState(e ? (e.amount / 100).toFixed(2) : '');
   const [paidBy, setPaidBy] = useState(e?.paidBy ?? g.people[0]!.id);
-  const [date, setDate] = useState(e?.date ?? todayKey());
+  const [date, setDate] = useState(editing ? from.date : todayKey());
   const [category, setCategory] = useState(e?.category ?? 'Food');
   const [mode, setMode] = useState<SplitMode>(e?.mode ?? 'equal');
   // per person: included (equal), share count (shares), amount text (exact)
@@ -459,23 +594,26 @@ function ExpenseForm({ g, e, onSave, onDelete, onClose }: { g: Group; e: Expense
       : mode === 'shares'
         ? Object.fromEntries(g.people.filter((p) => Number(sh[p.id]) > 0).map((p) => [p.id, Number(sh[p.id])]))
         : Object.fromEntries(g.people.filter((p) => parseMoney(ex[p.id] ?? '')).map((p) => [p.id, parseMoney(ex[p.id]!)!]));
-  const preview = cents ? shares({ amount: cents, mode, split }) : {};
+  const preview = cents ? shares({ amount: cents, mode, split }, unitOf(g.currency)) : {};
+  const unread = mode === 'exact' && g.people.find((p) => (ex[p.id] ?? '').trim() && parseMoney(ex[p.id]!) === null);
   const gap = mode === 'exact' && cents ? exactGap({ amount: cents, split }) : 0;
   return (
     <form
       onSubmit={(ev) => {
         ev.preventDefault();
         if (!what.trim()) return setErr('What was it for?');
-        if (!cents) return setErr('Enter the amount.');
+        if (!cents) return setErr(amount.trim() ? "That amount doesn't look right. Try 12.50, or 12.50 + 8." : 'Enter the amount.');
+        if (!isDay(date)) return setErr('Pick the date.');
+        if (unread) return setErr(`${unread.name}'s amount doesn't look right.`);
         if (!Object.keys(split).length) return setErr('Pick who it was for.');
         if (gap !== 0) return setErr(`The amounts are ${m(Math.abs(gap))} ${gap > 0 ? 'short of' : 'over'} the total.`);
-        onSave({ id: e?.id ?? uid(), what: what.trim(), amount: cents, date, paidBy, mode, split, category });
+        onSave({ id: editing ? from.id : uid(), what: what.trim(), amount: cents, date, paidBy, mode, split, category, edited: Date.now() }, every || null);
       }}
       className="space-y-4 p-5"
     >
       <div className="flex items-center justify-between">
-        <h2 className="text-xl font-semibold">{e ? 'Edit expense' : 'New expense'}</h2>
-        <button type="button" onClick={onClose} className="px-2 text-muted" aria-label="Close">
+        <h2 className="text-xl font-semibold">{editing ? 'Edit expense' : 'New expense'}</h2>
+        <button type="button" onClick={onClose} className="-mr-3 size-11 text-muted" aria-label="Close">
           ✕
         </button>
       </div>
@@ -487,9 +625,10 @@ function ExpenseForm({ g, e, onSave, onDelete, onClose }: { g: Group; e: Expense
         <label className="text-sm font-medium">
           Amount
           <input value={amount} onChange={(ev) => setAmount(ev.target.value)} inputMode="decimal" placeholder="0.00" className={field} />
+          {amount.includes('+') && cents ? <span className="font-normal text-muted">= {m(cents)}</span> : null}
         </label>
       </div>
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid gap-3 min-[26rem]:grid-cols-3">
         <label className="text-sm font-medium">
           Paid by
           <select value={paidBy} onChange={(ev) => setPaidBy(ev.target.value)} className={field}>
@@ -507,17 +646,30 @@ function ExpenseForm({ g, e, onSave, onDelete, onClose }: { g: Group; e: Expense
         <label className="text-sm font-medium">
           Category
           <select value={category} onChange={(ev) => setCategory(ev.target.value)} className={field}>
-            {CATEGORIES.map((c) => (
+            {[...new Set([...CATEGORIES, category])].map((c) => (
               <option key={c}>{c}</option>
             ))}
           </select>
         </label>
       </div>
+      {!editing && (
+        <label className="block text-sm font-medium">
+          Repeats
+          <select value={every} onChange={(ev) => setEvery(ev.target.value as Every | '')} className={field}>
+            <option value="">Just this once</option>
+            {(Object.keys(EVERY) as Every[]).map((x) => (
+              <option key={x} value={x}>
+                {EVERY[x][0]!.toUpperCase() + EVERY[x].slice(1)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <fieldset>
         <legend className="mb-2 text-sm font-medium">Split</legend>
         <div className="mb-3 inline-flex rounded-lg border border-line p-1">
           {(['equal', 'shares', 'exact'] as SplitMode[]).map((x) => (
-            <button key={x} type="button" onClick={() => setMode(x)} className={`h-9 rounded-md px-3 text-sm ${mode === x ? 'bg-accent text-paper' : ''}`}>
+            <button key={x} type="button" aria-pressed={mode === x} onClick={() => setMode(x)} className={`h-11 rounded-md px-3 text-sm ${mode === x ? 'bg-accent text-paper' : ''}`}>
               {x === 'equal' ? 'Equally' : x === 'shares' ? 'By shares' : 'Exact amounts'}
             </button>
           ))}
@@ -527,16 +679,16 @@ function ExpenseForm({ g, e, onSave, onDelete, onClose }: { g: Group; e: Expense
             <li key={p.id} className="flex min-h-11 items-center gap-3">
               {mode === 'equal' ? (
                 <label className="flex flex-1 items-center gap-3">
-                  <input type="checkbox" checked={!!incl[p.id]} onChange={(ev) => setIncl({ ...incl, [p.id]: ev.target.checked })} className="size-5 accent-[var(--color-accent)]" />
+                  <input type="checkbox" checked={!!incl[p.id]} onChange={(ev) => setIncl({ ...incl, [p.id]: ev.target.checked })} className="size-6 accent-[var(--color-accent)]" />
                   {p.name}
                 </label>
               ) : (
                 <>
                   <span className="flex-1">{p.name}</span>
                   {mode === 'shares' ? (
-                    <input value={sh[p.id]} onChange={(ev) => setSh({ ...sh, [p.id]: ev.target.value.replace(/[^\d.]/g, '') })} inputMode="decimal" className="h-10 w-20 rounded-lg border border-line bg-paper px-2 text-right" aria-label={`${p.name}'s shares`} />
+                    <input value={sh[p.id]} onChange={(ev) => setSh({ ...sh, [p.id]: ev.target.value.replace(/[^\d.]/g, '') })} inputMode="decimal" className="h-11 w-20 rounded-lg border border-line bg-paper px-2 text-right" aria-label={`${p.name}'s shares`} />
                   ) : (
-                    <input value={ex[p.id]} onChange={(ev) => setEx({ ...ex, [p.id]: ev.target.value })} inputMode="decimal" placeholder="0.00" className="h-10 w-28 rounded-lg border border-line bg-paper px-2 text-right" aria-label={`${p.name}'s amount`} />
+                    <input value={ex[p.id]} onChange={(ev) => setEx({ ...ex, [p.id]: ev.target.value })} inputMode="decimal" placeholder="0.00" className="h-11 w-28 rounded-lg border border-line bg-paper px-2 text-right" aria-label={`${p.name}'s amount`} />
                   )}
                 </>
               )}
@@ -546,11 +698,20 @@ function ExpenseForm({ g, e, onSave, onDelete, onClose }: { g: Group; e: Expense
         </ul>
         {mode === 'exact' && cents ? <p className={`mt-2 text-sm ${gap ? 'text-late' : 'text-muted'}`}>{gap === 0 ? 'Adds up.' : `${m(Math.abs(gap))} ${gap > 0 ? 'left to assign' : 'too much'}`}</p> : null}
       </fieldset>
-      {err && <p className="text-sm text-late">{err}</p>}
+      {err && (
+        <p role="alert" className="text-sm text-late">
+          {err}
+        </p>
+      )}
       <div className="flex gap-2">
         <button className={primary}>Save</button>
-        {e && (
-          <button type="button" onClick={() => confirm(`Delete ${e.what}?`) && onDelete(e.id)} className={`${btn} ml-auto text-late hover:bg-late-soft`}>
+        {editing && (
+          <button type="button" onClick={onAgain} className={ghost}>
+            Add again
+          </button>
+        )}
+        {editing && (
+          <button type="button" onClick={() => confirm(`Delete ${from.what}?`) && onDelete(from.id)} className={`${btn} ml-auto text-late hover:bg-late-soft`}>
             Delete
           </button>
         )}
